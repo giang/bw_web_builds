@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repo bw_web_builds
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
           # Bỏ comment dòng dưới nếu cần tag mới kích hoạt workflow build Docker khác
