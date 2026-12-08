@@ -31,7 +31,7 @@ jobs:
 
       - name: Kiểm tra commit mới, cập nhật file và tạo/cập nhật tag
         run: |
-          set -e # Dừng ngay và báo lỗi đỏ nếu có lệnh git nào thất bại
+          set -e
 
           git remote add vw_source "$SOURCE_REPO"
           git fetch vw_source "+refs/heads/*:refs/remotes/vw_source/*" --prune
@@ -40,36 +40,35 @@ jobs:
           CUTOFF_TIME=$(date -d "${MAX_AGE_DAYS} days ago" +%s)
           DEFAULT_BRANCH=$(git rev-parse --abbrev-ref HEAD)
 
-          # Duyệt các branch từ cũ đến mới để đảm bảo branch mới nhất nằm ở cuối
+          # Đảm bảo nhánh local luôn khớp với commit mới nhất trên origin trước khi bắt đầu
+          git reset --hard "origin/$DEFAULT_BRANCH"
+
           git for-each-ref --sort=committerdate --format='%(refname:short) %(objectname) %(committerdate:unix)' "refs/remotes/vw_source/${BRANCH_PREFIX}*" | while read -r full_ref commit_sha commit_time; do
             branch="${full_ref#vw_source/}"
 
-            # Bỏ qua các branch không có hoạt động trong MAX_AGE_DAYS ngày qua
             if [ "$commit_time" -lt "$CUTOFF_TIME" ]; then
               continue
             fi
 
-            # Kiểm tra xem Dockerfile đã dùng đúng commit_sha này chưa và tag đã tồn tại chưa
             HAS_COMMIT=$(grep -Fx "ARG VAULT_VERSION=${commit_sha}" Dockerfile || true)
             HAS_TAG=$(git show-ref --verify --quiet "refs/tags/$branch" && echo "yes" || echo "no")
 
             if [ -z "$HAS_COMMIT" ] || [ "$HAS_TAG" = "no" ]; then
               echo ">>> Cập nhật cho branch: $branch (Commit mới nhất: $commit_sha)"
 
-              # 1. Cập nhật dòng 26 và 27 của Dockerfile
+              # Cập nhật các file cấu hình
               sed -i "26s|.*|# Using https://github.com/giang/vw_web_builds/tree/${branch}|" Dockerfile
               sed -i "27s|.*|ARG VAULT_VERSION=${commit_sha}|" Dockerfile
-
-              # 2. Cập nhật dòng 5 của scripts/checkout_web_vault.sh
               sed -i "5s|.*|FALLBACK_WEBVAULT_VERSION=${branch}|" scripts/checkout_web_vault.sh
 
-              # 3. Commit nếu có thay đổi trong file
               git add Dockerfile scripts/checkout_web_vault.sh
               if ! git diff --cached --quiet; then
                 git commit -m "Update web vault to ${branch} (${commit_sha:0:7})"
               fi
 
-              # 4. Tạo mới hoặc dời tag (-f) sang commit hiện tại và push lên GitHub
+              # Kéo commit mới nhất từ remote về (nếu có) trước khi đặt tag và push
+              git pull --rebase origin "$DEFAULT_BRANCH"
+
               git tag -f "$branch"
               git push origin "$DEFAULT_BRANCH"
               git push -f origin "refs/tags/$branch"
