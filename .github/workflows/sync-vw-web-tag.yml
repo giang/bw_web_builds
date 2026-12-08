@@ -2,34 +2,37 @@ name: Sync VW Web Branch & Create Tag
 
 on:
   schedule:
-    # Tự động kiểm tra mỗi 30 phút
     - cron: '*/30 * * * *'
-  workflow_dispatch: # Cho phép chạy thủ công trên tab Actions
+  workflow_dispatch:
 
 permissions:
-  contents: write # Cấp quyền commit và push tag mới
+  contents: write
 
 env:
   SOURCE_REPO: "https://github.com/giang/vw_web_builds.git"
   BRANCH_PREFIX: "v"
-  MAX_AGE_DAYS: 7 # Chỉ xét các branch mới tạo trong 7 ngày gần đây
+  MAX_AGE_DAYS: 7
 
 jobs:
   update-and-tag:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repo bw_web_builds
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          # Bỏ comment dòng dưới nếu cần tag mới kích hoạt workflow build Docker khác
+          # token: ${{ secrets.PAT_TOKEN }}
 
       - name: Cấu hình Git user
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-      - name: Kiểm tra branch mới, cập nhật file và tạo tag
+      - name: Kiểm tra commit mới, cập nhật file và tạo/cập nhật tag
         run: |
+          set -e # Dừng ngay và báo lỗi đỏ nếu có lệnh git nào thất bại
+
           git remote add vw_source "$SOURCE_REPO"
           git fetch vw_source "+refs/heads/*:refs/remotes/vw_source/*" --prune
           git fetch origin --tags --prune
@@ -37,18 +40,21 @@ jobs:
           CUTOFF_TIME=$(date -d "${MAX_AGE_DAYS} days ago" +%s)
           DEFAULT_BRANCH=$(git rev-parse --abbrev-ref HEAD)
 
-          # Duyệt qua các branch theo thứ tự thời gian từ cũ đến mới để tag theo đúng trình tự
+          # Duyệt các branch từ cũ đến mới để đảm bảo branch mới nhất nằm ở cuối
           git for-each-ref --sort=committerdate --format='%(refname:short) %(objectname) %(committerdate:unix)' "refs/remotes/vw_source/${BRANCH_PREFIX}*" | while read -r full_ref commit_sha commit_time; do
             branch="${full_ref#vw_source/}"
 
-            # Bỏ qua các branch cũ hơn MAX_AGE_DAYS
+            # Bỏ qua các branch không có hoạt động trong MAX_AGE_DAYS ngày qua
             if [ "$commit_time" -lt "$CUTOFF_TIME" ]; then
               continue
             fi
 
-            # Kiểm tra xem tag trùng tên branch đã tồn tại trên bw_web_builds chưa
-            if ! git show-ref --verify --quiet "refs/tags/$branch"; then
-              echo ">>> Phát hiện branch mới từ vw_web_builds: $branch (Commit: $commit_sha)"
+            # Kiểm tra xem Dockerfile đã dùng đúng commit_sha này chưa và tag đã tồn tại chưa
+            HAS_COMMIT=$(grep -Fx "ARG VAULT_VERSION=${commit_sha}" Dockerfile || true)
+            HAS_TAG=$(git show-ref --verify --quiet "refs/tags/$branch" && echo "yes" || echo "no")
+
+            if [ -z "$HAS_COMMIT" ] || [ "$HAS_TAG" = "no" ]; then
+              echo ">>> Cập nhật cho branch: $branch (Commit mới nhất: $commit_sha)"
 
               # 1. Cập nhật dòng 26 và 27 của Dockerfile
               sed -i "26s|.*|# Using https://github.com/giang/vw_web_builds/tree/${branch}|" Dockerfile
@@ -57,17 +63,19 @@ jobs:
               # 2. Cập nhật dòng 5 của scripts/checkout_web_vault.sh
               sed -i "5s|.*|FALLBACK_WEBVAULT_VERSION=${branch}|" scripts/checkout_web_vault.sh
 
-              # 3. Commit thay đổi lên nhánh mặc định
+              # 3. Commit nếu có thay đổi trong file
               git add Dockerfile scripts/checkout_web_vault.sh
               if ! git diff --cached --quiet; then
                 git commit -m "Update web vault to ${branch} (${commit_sha:0:7})"
               fi
 
-              # 4. Tạo tag mới trùng tên branch và đẩy lên GitHub
-              git tag "$branch"
+              # 4. Tạo mới hoặc dời tag (-f) sang commit hiện tại và push lên GitHub
+              git tag -f "$branch"
               git push origin "$DEFAULT_BRANCH"
-              git push origin "$branch"
+              git push -f origin "refs/tags/$branch"
 
-              echo ">>> Đã cập nhật file và tạo tag $branch thành công!"
+              echo ">>> Đã cập nhật và đẩy tag $branch thành công!"
+            else
+              echo ">>> Branch $branch đã ở commit mới nhất ($commit_sha), bỏ qua."
             fi
           done
