@@ -1,0 +1,73 @@
+name: Sync VW Web Branch & Create Tag
+
+on:
+  schedule:
+    # Tự động kiểm tra mỗi 30 phút
+    - cron: '*/30 * * * *'
+  workflow_dispatch: # Cho phép chạy thủ công trên tab Actions
+
+permissions:
+  contents: write # Cấp quyền commit và push tag mới
+
+env:
+  SOURCE_REPO: "https://github.com/giang/vw_web_builds.git"
+  BRANCH_PREFIX: "v"
+  MAX_AGE_DAYS: 7 # Chỉ xét các branch mới tạo trong 7 ngày gần đây
+
+jobs:
+  update-and-tag:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo bw_web_builds
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Cấu hình Git user
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Kiểm tra branch mới, cập nhật file và tạo tag
+        run: |
+          git remote add vw_source "$SOURCE_REPO"
+          git fetch vw_source "+refs/heads/*:refs/remotes/vw_source/*" --prune
+          git fetch origin --tags --prune
+
+          CUTOFF_TIME=$(date -d "${MAX_AGE_DAYS} days ago" +%s)
+          DEFAULT_BRANCH=$(git rev-parse --abbrev-ref HEAD)
+
+          # Duyệt qua các branch theo thứ tự thời gian từ cũ đến mới để tag theo đúng trình tự
+          git for-each-ref --sort=committerdate --format='%(refname:short) %(objectname) %(committerdate:unix)' "refs/remotes/vw_source/${BRANCH_PREFIX}*" | while read -r full_ref commit_sha commit_time; do
+            branch="${full_ref#vw_source/}"
+
+            # Bỏ qua các branch cũ hơn MAX_AGE_DAYS
+            if [ "$commit_time" -lt "$CUTOFF_TIME" ]; then
+              continue
+            fi
+
+            # Kiểm tra xem tag trùng tên branch đã tồn tại trên bw_web_builds chưa
+            if ! git show-ref --verify --quiet "refs/tags/$branch"; then
+              echo ">>> Phát hiện branch mới từ vw_web_builds: $branch (Commit: $commit_sha)"
+
+              # 1. Cập nhật dòng 26 và 27 của Dockerfile
+              sed -i "26s|.*|# Using https://github.com/giang/vw_web_builds/tree/${branch}|" Dockerfile
+              sed -i "27s|.*|ARG VAULT_VERSION=${commit_sha}|" Dockerfile
+
+              # 2. Cập nhật dòng 5 của scripts/checkout_web_vault.sh
+              sed -i "5s|.*|FALLBACK_WEBVAULT_VERSION=${branch}|" scripts/checkout_web_vault.sh
+
+              # 3. Commit thay đổi lên nhánh mặc định
+              git add Dockerfile scripts/checkout_web_vault.sh
+              if ! git diff --cached --quiet; then
+                git commit -m "Update web vault to ${branch} (${commit_sha:0:7})"
+              fi
+
+              # 4. Tạo tag mới trùng tên branch và đẩy lên GitHub
+              git tag "$branch"
+              git push origin "$DEFAULT_BRANCH"
+              git push origin "$branch"
+
+              echo ">>> Đã cập nhật file và tạo tag $branch thành công!"
+            fi
+          done
